@@ -198,6 +198,46 @@ function queueCloudSave(){if(!cloudSession){cloudStatus('Sem sessão; alteraçã
 async function drainCloudSaves(){if(cloudSaving)return;cloudSaving=true;while(cloudQueued&&cloudSession){cloudQueued=false;const snapshot=pendingPayload;try{let result=await cloudAuthed('/rest/v1/rpc/save_finance_state',{method:'POST',body:JSON.stringify({expected_version:cloudVersion,new_payload:snapshot})});if(typeof result!=='number')throw Error('O banco não retornou a versão da gravação.');cloudVersion=result;cloudError=false;cloudStatus(cloudQueued?'● Sincronizando…':'✓ Salvo no banco')}catch(e){cloudError=true;cloudQueued=false;cloudStatus('⚠ NÃO SALVO • Exporte backup','error');alert('O banco não confirmou a gravação. Seus dados continuam abertos nesta página. Exporte um backup JSON agora. Motivo: '+e.message+'\n\nSe outro dispositivo modificou os registros, não sobrescreva os dados sem conferir.');break}}cloudSaving=false}
 async function cloudReload(){if(cloudSaving||cloudError||cloudQueued){alert('Há alterações não confirmadas. Exporte um backup antes de recarregar.');return}if(!confirm('Recarregar os dados mais recentes do banco?'))return;try{await cloudLoad()}catch(e){alert('Erro: '+e.message)}}
 async function migrateLocal(){if(cloudSaving||cloudQueued)return alert('Aguarde a gravação atual terminar.');let previous;try{previous=JSON.parse(localStorage.getItem(KEY))}catch{}if(!previous||!Array.isArray(previous.items)||!Array.isArray(previous.tasks)||!Array.isArray(previous.logs)){alert('Não encontrei dados locais da versão antiga neste navegador. Use Restaurar backup para importar um arquivo JSON.');return}previous.orders=Array.isArray(previous.orders)?previous.orders:[];if(!confirm(`Migrar ${previous.items.length} títulos, ${previous.orders.length} pedidos e ${previous.tasks.length} tarefas para o banco? Isso SUBSTITUIRÁ a base atual na nuvem. Exporte um backup antes.`))return;db=previous;save()}
-function cloudLogout(){if(cloudSaving||cloudQueued||cloudError){alert('Existem alterações não confirmadas. Exporte um backup e conclua a sincronização antes de sair.');return}sessionStorage.removeItem(CLOUD_SESSION);cloudSession=null;db=cloudEmpty();document.body.classList.add('cloud-locked');document.getElementById('authRoot').style.display='grid';authFeedback('Sessão encerrada. Entre novamente para acessar os dados.');cloudStatus('Desconectado')}
+let cloudLoggingOut=false;
+async function cloudLogout(){
+  if(cloudLoggingOut)return;
+  if(cloudSaving||cloudQueued||cloudError){
+    alert('Existem alterações não confirmadas. Exporte um backup e conclua a sincronização antes de sair.');
+    return;
+  }
+  cloudLoggingOut=true;
+  const button=document.querySelector('button[onclick="cloudLogout()"]');
+  if(button)button.disabled=true;
+  cloudStatus('Encerrando sessão…','loading');
+  let serverLogoutOk=false;
+  try{
+    if(cloudSession?.access_token){
+      // Scope local: invalida a sessão deste navegador, sem desconectar outros dispositivos.
+      await cloudAuthed('/auth/v1/logout?scope=local',{method:'POST'});
+      serverLogoutOk=true;
+    }
+  }catch(e){
+    // Mesmo sem rede, remover os tokens do navegador. A revogação remota não é garantida.
+    console.warn('Não foi possível confirmar o logout no servidor:',e.message);
+  }finally{
+    sessionStorage.removeItem(CLOUD_SESSION);
+    cloudSession=null;
+    cloudVersion=0;
+    pendingPayload=null;
+    cloudQueued=false;
+    db=cloudEmpty();
+    document.body.classList.add('cloud-locked');
+    document.getElementById('authRoot').style.display='grid';
+    document.getElementById('cloudPassword').value='';
+    document.getElementById('recoveryNewPassword').value='';
+    document.getElementById('recoveryConfirmPassword').value='';
+    window.cmbRecoveryToken=null;
+    window.cmbRecoveryRefresh=null;
+    authFeedback(serverLogoutOk?'Sessão encerrada neste dispositivo. Entre novamente para acessar os dados.':'Sessão removida deste navegador, mas não foi possível confirmar o encerramento no servidor. Verifique sua conexão e considere trocar a senha se suspeitar de acesso indevido.');
+    cloudStatus('Desconectado');
+    cloudLoggingOut=false;
+    if(button)button.disabled=false;
+  }
+}
 (async function cloudInit(){const recovering=cloudPrepareRecovery();cloudCfg=readCloudCfg();if(cloudCfg){document.getElementById('supabaseUrl').value=cloudCfg.url;document.getElementById('supabaseKey').value=cloudCfg.key}try{let saved=sessionStorage.getItem(CLOUD_SESSION);if(recovering||!saved||!cloudCfg)return;cloudSession=JSON.parse(saved);if(!cloudSession?.access_token)throw Error('Sessão incompleta');try{let user=await cloudAuthed('/auth/v1/user');if(!user?.id)throw Error('Usuário inválido');cloudSession.user=user;await cloudStart()}catch(e){cloudSession=null;sessionStorage.removeItem(CLOUD_SESSION);authFeedback('Sessão expirada ou inválida. Faça login novamente.')}}catch(e){authFeedback('Não foi possível restaurar a sessão.')}})();
 </script></body></html>
